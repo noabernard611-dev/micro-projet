@@ -2,24 +2,432 @@
 <html>
 
 <head>
+    <meta charset="UTF-8">
+    <title>Projet initial - Kraken AR</title>
     <script src="https://aframe.io/releases/1.3.0/aframe.min.js"></script>
-    <script src="https://raw.githack.com/AR-js-org/AR.js/3.4.5/aframe/build/aframe-ar.js"></script>   
+    <script src="https://raw.githack.com/AR-js-org/AR.js/3.4.5/aframe/build/aframe-ar.js"></script>
+    <script>
+
+(function () {
+  const state = { krakenIntensity: 1.0 };
+  const krakenGroup = new THREE.Group();
+
+function createKrakenSkinTextures() {
+  const size = 512;
+  const cBump = document.createElement('canvas');
+  cBump.width = cBump.height = size;
+  const ctxB = cBump.getContext('2d');
+
+  ctxB.fillStyle = '#7c7c7c';
+  ctxB.fillRect(0, 0, size, size);
+
+  let seed = 777;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+
+  // Micro-reliefs organiques de peau de Kraken
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 3 + rand() * 14;
+    const g = ctxB.createRadialGradient(x, y, 0.5, x, y, r);
+    const v = rand() > 0.45 ? 215 : 48;
+    g.addColorStop(0, `rgba(${v},${v},${v},0.42)`);
+    g.addColorStop(1, 'rgba(124,124,124,0)');
+    ctxB.fillStyle = g;
+    ctxB.beginPath();
+    ctxB.arc(x, y, r, 0, Math.PI * 2);
+    ctxB.fill();
+  }
+
+  const bumpMap = new THREE.CanvasTexture(cBump);
+  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(3, 6);
+  return { bumpMap };
+}
+
+const krakenSkinTex = createKrakenSkinTextures();
+const krakenMat = new THREE.MeshPhysicalMaterial({
+  vertexColors: true, roughness: 0.32, metalness: 0.05,
+  clearcoat: 0.6, clearcoatRoughness: 0.2,
+  bumpMap: krakenSkinTex.bumpMap, bumpScale: 0.032,
+});
+const TENTACLE_SPECS = [
+  {
+    name: 'Tentacule_01_Proue_Tribord',
+    phase: 0.0, amp: 0.34, rBase: 0.44, rTip: 0.025,
+    pts: [
+      [ 2.55, -0.75,  1.65], [ 2.30,  0.45,  1.45], [ 1.95,  1.85,  1.15],
+      [ 1.35,  3.10,  0.75], [ 0.55,  3.55,  0.55], [ 0.05,  3.15,  0.85], [ 0.40,  2.70,  1.05],
+    ],
+  },
+  {
+    name: 'Tentacule_02_Babord_Coque',
+    phase: 1.1, amp: 0.28, rBase: 0.40, rTip: 0.025,
+    pts: [
+      [-2.30, -0.75,  0.30], [-1.85,  0.30,  0.25], [-1.20,  1.30,  0.15],
+      [-0.70,  2.15,  0.10], [-0.25,  2.65,  0.25], [ 0.15,  2.35,  0.42], [-0.05,  1.95,  0.50],
+    ],
+  },
+  {
+    name: 'Tentacule_03_Poupe_Tribord',
+    phase: 2.3, amp: 0.36, rBase: 0.46, rTip: 0.028,
+    pts: [
+      [ 2.35, -0.75, -2.05], [ 2.20,  0.60, -1.85], [ 1.85,  2.10, -1.55],
+      [ 1.25,  3.45, -1.20], [ 0.45,  4.00, -0.95], [-0.25,  3.65, -0.80], [-0.10,  3.10, -1.05],
+    ],
+  },
+  {
+    name: 'Tentacule_04_Proue_Babord',
+    phase: 3.5, amp: 0.30, rBase: 0.34, rTip: 0.022,
+    pts: [
+      [-2.45, -0.75,  2.55], [-2.05,  0.25,  2.40], [-1.40,  1.15,  2.35],
+      [-0.65,  1.85,  2.45], [-0.15,  2.10,  2.20], [-0.35,  1.65,  1.95],
+    ],
+  },
+  {
+    name: 'Tentacule_05_Poupe_Babord',
+    phase: 4.6, amp: 0.32, rBase: 0.38, rTip: 0.024,
+    pts: [
+      [-2.75, -0.75, -1.95], [-2.35,  0.30, -1.80], [-1.85,  1.45, -1.65],
+      [-1.25,  2.35, -1.50], [-0.65,  2.65, -1.25], [-0.45,  2.20, -1.00],
+    ],
+  },
+  {
+    name: 'Tentacule_06_Tribord_Large',
+    phase: 5.4, amp: 0.30, rBase: 0.35, rTip: 0.022,
+    pts: [
+      [ 3.25, -0.75, -0.25], [ 2.95,  0.35, -0.20], [ 2.55,  1.45, -0.15],
+      [ 1.95,  2.25, -0.10], [ 1.35,  2.40, -0.30], [ 1.40,  1.85, -0.55],
+    ],
+  },
+];
+
+const tentacleAnimItems = [];
+
+/**
+ * Calcule des repères de transport parallèle le long d'une spline 3D
+ * pour éviter toute torsion indésirable du maillage.
+ */
+function computeParallelFrames(points) {
+  const n = points.length;
+  const tangents = new Array(n);
+  const normals = new Array(n);
+  const binormals = new Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const t = new THREE.Vector3();
+    if (i === 0) t.subVectors(points[1], points[0]);
+    else if (i === n - 1) t.subVectors(points[n - 1], points[n - 2]);
+    else t.subVectors(points[i + 1], points[i - 1]);
+    tangents[i] = t.normalize();
+  }
+
+  const refUp = Math.abs(tangents[0].y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  normals[0] = new THREE.Vector3().crossVectors(tangents[0], refUp).normalize();
+  binormals[0] = new THREE.Vector3().crossVectors(tangents[0], normals[0]).normalize();
+
+  const axis = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+
+  for (let i = 1; i < n; i++) {
+    const prevT = tangents[i - 1];
+    const currT = tangents[i];
+    axis.crossVectors(prevT, currT);
+    const sinA = axis.length();
+    const ni = normals[i - 1].clone();
+
+    if (sinA > 1e-6) {
+      axis.divideScalar(sinA);
+      const cosA = THREE.MathUtils.clamp(prevT.dot(currT), -1, 1);
+      quat.setFromAxisAngle(axis, Math.atan2(sinA, cosA));
+      ni.applyQuaternion(quat);
+    }
+    ni.addScaledVector(currT, -ni.dot(currT)).normalize();
+    normals[i] = ni;
+    binormals[i] = new THREE.Vector3().crossVectors(currT, ni).normalize();
+  }
+
+  return { tangents, normals, binormals };
+}
+
+/**
+ * Ajoute une ventouse sculptée (avec creux central) directement dans le maillage du tentacule.
+ */
+function appendSucker(posArr, colArr, uvArr, idxArr, center, radius, inDir, colRGB) {
+  const nLat = 6;
+  const nLon = 10;
+  const baseIdx = posArr.length / 3;
+
+  const up = inDir.clone().normalize();
+  const ref = Math.abs(up.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const tangent = new THREE.Vector3().crossVectors(up, ref).normalize();
+  const bitangent = new THREE.Vector3().crossVectors(up, tangent).normalize();
+
+  const p = new THREE.Vector3();
+  for (let i = 0; i <= nLat; i++) {
+    const vFrac = i / nLat;
+    const lat = -Math.PI * 0.5 + Math.PI * vFrac;
+    const sinL = Math.sin(lat);
+    const cosL = Math.cos(lat);
+    const cupHeight = sinL > 0.55 ? (sinL - (sinL - 0.55) * 0.65) : sinL;
+
+    for (let j = 0; j < nLon; j++) {
+      const uFrac = j / nLon;
+      const lon = 2 * Math.PI * uFrac;
+      const cosLon = Math.cos(lon);
+      const sinLon = Math.sin(lon);
+
+      p.copy(center)
+        .addScaledVector(tangent, cosL * cosLon * radius)
+        .addScaledVector(bitangent, cosL * sinLon * radius)
+        .addScaledVector(up, cupHeight * radius * 0.72);
+
+      posArr.push(p.x, p.y, p.z);
+      const shade = sinL > 0.55 ? 0.88 : 1.0;
+      colArr.push(colRGB[0] * shade, colRGB[1] * shade, colRGB[2] * shade);
+      uvArr.push(uFrac, vFrac);
+    }
+  }
+
+  for (let i = 0; i < nLat; i++) {
+    for (let j = 0; j < nLon; j++) {
+      const jn = (j + 1) % nLon;
+      const a = baseIdx + i * nLon + j;
+      const b = baseIdx + i * nLon + jn;
+      const c = baseIdx + (i + 1) * nLon + jn;
+      const d = baseIdx + (i + 1) * nLon + j;
+      idxArr.push(a, d, c, a, c, b);
+    }
+  }
+}
+
+/**
+ * Construit les 6 tentacules fermés aux extrémités avec leurs ventouses et leurs vecteurs d'animation.
+ */
+function buildKrakenTentacles() {
+  while (krakenGroup.children.length > 0) {
+    const child = krakenGroup.children.pop();
+    child.geometry?.dispose();
+  }
+  tentacleAnimItems.length = 0;
+
+  const cDorsalBase = [0.22, 0.08, 0.30];
+  const cDorsalTip  = [0.48, 0.16, 0.64];
+  const cVentral    = [0.64, 0.36, 0.56];
+  const cSucker     = [0.85, 0.67, 0.78];
+  const centerRef   = new THREE.Vector3(0, 1.35, 0.1);
+
+  const nSeg = 18;
+  const nRings = 60;
+
+  for (const spec of TENTACLE_SPECS) {
+    const ctrlVecs = spec.pts.map(p => new THREE.Vector3(p[0], p[1], p[2]));
+    const curve = new THREE.CatmullRomCurve3(ctrlVecs, false, 'catmullrom', 0.5);
+    const curvePts = curve.getPoints(nRings - 1);
+    const { tangents, normals, binormals } = computeParallelFrames(curvePts);
+
+    const radii = curvePts.map((_, i) => {
+      const u = i / (nRings - 1);
+      return spec.rBase * Math.pow(1 - u, 1.24) + spec.rTip;
+    });
+
+    const posArr = [];
+    const colArr = [];
+    const uvArr = [];
+    const idxArr = [];
+
+    const offVec = new THREE.Vector3();
+    const toCenter = new THREE.Vector3();
+    const pt = new THREE.Vector3();
+
+    for (let i = 0; i < nRings; i++) {
+      const u = i / (nRings - 1);
+      const r = radii[i];
+      const pRing = curvePts[i];
+      const nVec = normals[i];
+      const bVec = binormals[i];
+
+      for (let j = 0; j < nSeg; j++) {
+        const vFrac = j / nSeg;
+        const th = 2 * Math.PI * vFrac;
+        const ridge = 1.0 + 0.045 * Math.sin(5 * th);
+        offVec
+          .copy(nVec).multiplyScalar(Math.cos(th))
+          .addScaledVector(bVec, Math.sin(th));
+
+        pt.copy(pRing).addScaledVector(offVec, r * ridge);
+        posArr.push(pt.x, pt.y, pt.z);
+        uvArr.push(vFrac, u);
+
+        toCenter.subVectors(centerRef, pt).normalize();
+        const inner = THREE.MathUtils.clamp(offVec.dot(toCenter) * 0.62 + 0.30, 0, 1);
+        const dr = cDorsalBase[0] * (1 - u) + cDorsalTip[0] * u;
+        const dg = cDorsalBase[1] * (1 - u) + cDorsalTip[1] * u;
+        const db = cDorsalBase[2] * (1 - u) + cDorsalTip[2] * u;
+        colArr.push(
+          dr * (1 - inner * 0.65) + cVentral[0] * (inner * 0.65),
+          dg * (1 - inner * 0.65) + cVentral[1] * (inner * 0.65),
+          db * (1 - inner * 0.65) + cVentral[2] * (inner * 0.65)
+        );
+      }
+    }
+
+    for (let i = 0; i < nRings - 1; i++) {
+      for (let j = 0; j < nSeg; j++) {
+        const jn = (j + 1) % nSeg;
+        const a = i * nSeg + j;
+        const b = i * nSeg + jn;
+        const c = (i + 1) * nSeg + jn;
+        const d = (i + 1) * nSeg + j;
+        idxArr.push(a, b, c, a, c, d);
+      }
+    }
+
+    // Fermeture de la base
+    const startCapIdx = posArr.length / 3;
+    posArr.push(curvePts[0].x, curvePts[0].y, curvePts[0].z);
+    colArr.push(cDorsalBase[0], cDorsalBase[1], cDorsalBase[2]);
+    uvArr.push(0.5, 0.0);
+    for (let j = 0; j < nSeg; j++) {
+      const jn = (j + 1) % nSeg;
+      idxArr.push(startCapIdx, jn, j);
+    }
+
+    // Fermeture de la pointe
+    const endCapIdx = posArr.length / 3;
+    const lastPt = curvePts[nRings - 1];
+    posArr.push(lastPt.x, lastPt.y, lastPt.z);
+    colArr.push(cDorsalTip[0], cDorsalTip[1], cDorsalTip[2]);
+    uvArr.push(0.5, 1.0);
+    const lastBase = (nRings - 1) * nSeg;
+    for (let j = 0; j < nSeg; j++) {
+      const jn = (j + 1) % nSeg;
+      idxArr.push(endCapIdx, lastBase + j, lastBase + jn);
+    }
+
+    // Double rangée de ventouses orientées vers l'intérieur
+    const inDir = new THREE.Vector3();
+    const sideDir = new THREE.Vector3();
+    const sDir = new THREE.Vector3();
+    const sPos = new THREE.Vector3();
+
+    for (let i = 6; i < nRings - 4; i += 2) {
+      const r = radii[i];
+      if (r < 0.044) continue;
+      const pRing = curvePts[i];
+      const tVec = tangents[i];
+
+      inDir.subVectors(centerRef, pRing);
+      inDir.addScaledVector(tVec, -inDir.dot(tVec));
+      if (inDir.lengthSq() < 1e-6) inDir.copy(normals[i]);
+      else inDir.normalize();
+
+      sideDir.crossVectors(tVec, inDir).normalize();
+      const sr = Math.max(0.022, r * 0.27);
+
+      for (const sgn of [-1, 1]) {
+        sDir.copy(inDir).multiplyScalar(0.90).addScaledVector(sideDir, 0.42 * sgn).normalize();
+        sPos.copy(pRing).addScaledVector(sDir, r * 0.94);
+        appendSucker(posArr, colArr, uvArr, idxArr, sPos, sr, sDir, cSucker);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    const basePos = new Float32Array(posArr);
+    const dynPos = new Float32Array(posArr);
+    geo.setAttribute('position', new THREE.BufferAttribute(dynPos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colArr), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvArr), 2));
+    geo.setIndex(idxArr);
+    geo.computeVertexNormals();
+
+    // Précalcul des déplacements harmoniques sin/cos (base fixe, pointe fluide)
+    const deltaSin = new Float32Array(basePos.length);
+    const deltaCos = new Float32Array(basePos.length);
+    const nV = basePos.length / 3;
+
+    for (let i = 0; i < nV; i++) {
+      const k = i * 3;
+      const by = basePos[k + 1];
+      const flex = Math.pow(Math.max(0, by + 0.72) * 0.22, 1.18);
+      const sx = by * 1.15 - spec.phase;
+      const sz = by * 0.95 - spec.phase * 1.3;
+      const a = spec.amp;
+
+      deltaSin[k]     =  a * flex * Math.cos(sx);
+      deltaCos[k]     = -a * flex * Math.sin(sx);
+      deltaSin[k + 1] =  a * flex * 0.20 * Math.sin(sx);
+      deltaCos[k + 1] =  a * flex * 0.20 * Math.cos(sx);
+      deltaSin[k + 2] = -a * flex * 0.85 * Math.sin(sz);
+      deltaCos[k + 2] = -a * flex * 0.85 * Math.cos(sz);
+    }
+
+    const mesh = new THREE.Mesh(geo, krakenMat);
+    mesh.name = spec.name;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    krakenGroup.add(mesh);
+
+    tentacleAnimItems.push({ geo, basePos, deltaSin, deltaCos });
+  }
+}
+
+/**
+ * Met à jour l'ondulation fluide des 6 tentacules à l'instant donné.
+ */
+function updateKrakenAnimation(timeSec) {
+  const omega = (2 * Math.PI) / 4.0;
+  const wSin = Math.sin(timeSec * omega) * state.krakenIntensity;
+  const wCos = Math.cos(timeSec * omega) * state.krakenIntensity;
+
+  for (const item of tentacleAnimItems) {
+    const posAttr = item.geo.attributes.position;
+    const arr = posAttr.array;
+    const { basePos, deltaSin, deltaCos } = item;
+
+    for (let i = 0; i < arr.length; i++) {
+      arr[i] = basePos[i] + deltaSin[i] * wSin + deltaCos[i] * wCos;
+    }
+    posAttr.needsUpdate = true;
+    item.geo.computeVertexNormals();
+  }
+}
+
+  AFRAME.registerComponent('kraken', {
+    schema: { speed: { default: 1 }, amplitude: { default: 1 } },
+    init: function () {
+      buildKrakenTentacles();
+      this.el.setObject3D('mesh', krakenGroup);
+      this.t = 0;
+    },
+    tick: function (time, dt) {
+      state.krakenIntensity = this.data.amplitude;
+      this.t += (dt / 1000) * this.data.speed;
+      updateKrakenAnimation(this.t);
+    }
+  });
+})();
+
+    </script>
 </head>
 
 <body style="margin : 0px; overflow: hidden;">
     <a-scene embedded
         arjs="sourceType: webcam; detectionMode: mono_and_matrix; matrixCodeType: 3x3; trackingMethod: best ; changeMatrixMode: modelViewMatrix;"
         vr-mode-ui="enabled: false"
-        renderer="sortObjects: true; antialias: true; colorManagement: true; physicallyCorrectLights; logarithmicDepthBuffer: true;"
+        renderer="sortObjects: true; antialias: true; colorManagement: true; physicallyCorrectLights: false; logarithmicDepthBuffer: true;"
         smooth=" true" smoothCount="5" smoothTolerance=".05" smoothThreshold="5" sourceWidth="800" sourceHeight="600"
         displayWidth="1280" displayHeight="720">
 
-        <a-assets>
-            <a-asset-item id="glbTest" src="./assets/plant_modelling.glb"></a-asset-item>
-        </a-assets>
+        <a-entity light="type: ambient; color: #ffffff; intensity: 0.9"></a-entity>
+        <a-entity light="type: directional; color: #fff6ea; intensity: 1.1" position="2 4 3"></a-entity>
+        <a-entity light="type: directional; color: #9fb2c9; intensity: 0.5" position="-3 2 -2"></a-entity>
 
         <a-marker type='barcode' value='2'>
-            <a-entity scale=".2 .2 .2" gltf-model="#glbTest"></a-entity>
+            <a-entity kraken position="0 0.15 0" scale=".2 .2 .2"></a-entity>
         </a-marker>
 
         <a-entity camera></a-entity>

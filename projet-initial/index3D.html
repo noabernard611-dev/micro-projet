@@ -432,33 +432,34 @@ function updateKrakenAnimation(timeSec) {
         <a-entity light="type: directional; color: #fff6ea; intensity: 1.1" position="2 4 3"></a-entity>
         <a-entity light="type: directional; color: #9fb2c9; intensity: 0.5" position="-3 2 -2"></a-entity>
 
-        <!-- Marqueurs AR.js : barcode 0, 1, 2 et Hiro. Un QR code classique ne fonctionne PAS. -->
-        <a-marker type='barcode' value='0'>
-            <a-entity kraken position="0 0.15 0" scale=".2 .2 .2"></a-entity>
-        </a-marker>
-        <a-marker type='barcode' value='1'>
-            <a-entity kraken position="0 0.15 0" scale=".2 .2 .2"></a-entity>
-        </a-marker>
-        <a-marker type='barcode' value='2'>
-            <a-entity kraken position="0 0.15 0" scale=".2 .2 .2"></a-entity>
-        </a-marker>
-        <a-marker preset='hiro'>
-            <a-entity kraken position="0 0.15 0" scale=".2 .2 .2"></a-entity>
-        </a-marker>
-
         <a-entity camera></a-entity>
     </a-scene>
 
         <div id="dbg" style="position:fixed;top:8px;left:8px;right:8px;z-index:999;background:rgba(0,0,0,.65);color:#fff;font:13px/1.4 sans-serif;padding:8px 10px;border-radius:8px;pointer-events:none">Cherche un marqueur...</div>
         <script>
+            // Crée les 64 marqueurs barcode 3x3 (0 à 63) + Hiro ; le Kraken apparait sur celui qui est détecté.
             const dbg = document.getElementById('dbg');
             window.addEventListener('error', e => { dbg.textContent = 'ERREUR JS : ' + e.message; dbg.style.background = 'rgba(160,0,0,.85)'; });
             window.addEventListener('DOMContentLoaded', () => {
-                document.querySelectorAll('a-marker').forEach(m => {
-                    const name = m.getAttribute('preset') || ('barcode ' + m.getAttribute('value'));
-                    m.addEventListener('markerFound', () => { dbg.textContent = 'Marqueur detecte : ' + name; dbg.style.background = 'rgba(0,120,0,.85)'; });
+                const scene = document.querySelector('a-scene');
+                const make = (attrs, name) => {
+                    const m = document.createElement('a-marker');
+                    for (const k in attrs) m.setAttribute(k, attrs[k]);
+                    const k = document.createElement('a-entity');
+                    k.setAttribute('position', '0 0.15 0');
+                    k.setAttribute('scale', '.2 .2 .2');
+                    m.appendChild(k);
+                    let built = false;
+                    m.addEventListener('markerFound', () => {
+                        if (!built) { k.setAttribute('kraken', ''); built = true; }
+                        dbg.textContent = 'Marqueur detecte : ' + name;
+                        dbg.style.background = 'rgba(0,120,0,.85)';
+                    });
                     m.addEventListener('markerLost', () => { dbg.textContent = 'Marqueur perdu'; dbg.style.background = 'rgba(0,0,0,.65)'; });
-                });
+                    scene.appendChild(m);
+                };
+                for (let i = 0; i < 64; i++) make({ type: 'barcode', value: i }, 'barcode ' + i);
+                make({ preset: 'hiro' }, 'hiro');
             });
         </script>
 </body>

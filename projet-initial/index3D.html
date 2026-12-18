@@ -399,11 +399,17 @@ function updateKrakenAnimation(timeSec) {
   AFRAME.registerComponent('kraken', {
     schema: { speed: { default: 1 }, amplitude: { default: 1 } },
     init: function () {
-      buildKrakenTentacles();
-      this.el.setObject3D('mesh', krakenGroup);
+      this.leader = !krakenGroup.children.length;
+      if (this.leader) {
+        buildKrakenTentacles();
+        this.el.setObject3D('mesh', krakenGroup);
+      } else {
+        this.el.setObject3D('mesh', krakenGroup.clone());
+      }
       this.t = 0;
     },
     tick: function (time, dt) {
+      if (!this.leader) return;
       state.krakenIntensity = this.data.amplitude;
       this.t += (dt / 1000) * this.data.speed;
       updateKrakenAnimation(this.t);
@@ -426,7 +432,17 @@ function updateKrakenAnimation(timeSec) {
         <a-entity light="type: directional; color: #fff6ea; intensity: 1.1" position="2 4 3"></a-entity>
         <a-entity light="type: directional; color: #9fb2c9; intensity: 0.5" position="-3 2 -2"></a-entity>
 
+        <!-- Marqueurs AR.js : barcode 0, 1, 2 et Hiro. Un QR code classique ne fonctionne PAS. -->
+        <a-marker type='barcode' value='0'>
+            <a-entity kraken position="0 0.15 0" scale=".2 .2 .2"></a-entity>
+        </a-marker>
+        <a-marker type='barcode' value='1'>
+            <a-entity kraken position="0 0.15 0" scale=".2 .2 .2"></a-entity>
+        </a-marker>
         <a-marker type='barcode' value='2'>
+            <a-entity kraken position="0 0.15 0" scale=".2 .2 .2"></a-entity>
+        </a-marker>
+        <a-marker preset='hiro'>
             <a-entity kraken position="0 0.15 0" scale=".2 .2 .2"></a-entity>
         </a-marker>
 

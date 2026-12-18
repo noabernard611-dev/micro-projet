@@ -439,8 +439,8 @@ function updateKrakenAnimation(timeSec) {
         <script>
             // Crée les 64 marqueurs barcode 3x3 (0 à 63) + Hiro ; le Kraken apparait sur celui qui est détecté.
             const dbg = document.getElementById('dbg');
-            const S = parseFloat(new URLSearchParams(location.search).get('s')) || 0.83; // taille : ?s=5 pour changer
-            dbg.textContent = 'v5 - taille ' + S + ' - Cherche un marqueur...';
+            const S = parseFloat(new URLSearchParams(location.search).get('s')) || 0.42; // taille : ?s=5 pour changer
+            dbg.textContent = 'v6 - taille ' + S + ' - Cherche un marqueur...';
             window.addEventListener('error', e => { dbg.textContent = 'ERREUR JS : ' + e.message; dbg.style.background = 'rgba(160,0,0,.85)'; });
             window.addEventListener('DOMContentLoaded', () => {
                 const scene = document.querySelector('a-scene');

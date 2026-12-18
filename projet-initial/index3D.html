@@ -9,97 +9,540 @@
     <script>
 
 (function () {
-  const state = { krakenIntensity: 1.0 };
+  const state = { krakenIntensity: 1.0, animSpeed: 1.0, waterIntensity: 1.0, playing: true, wetness: 0.9 };
+  const rootGroup = new THREE.Group();
   const krakenGroup = new THREE.Group();
+  const waterGroup = new THREE.Group();
+  rootGroup.add(krakenGroup);
+  rootGroup.add(waterGroup);
+
+function srgbToLinear(c) {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
 
 function createKrakenSkinTextures() {
   const size = 512;
-  const cBump = document.createElement('canvas');
-  cBump.width = cBump.height = size;
-  const ctxB = cBump.getContext('2d');
+  const height = new Float32Array(size * size);
+  let seed = 1337;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 
-  ctxB.fillStyle = '#7c7c7c';
-  ctxB.fillRect(0, 0, size, size);
-
-  let seed = 777;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) % 4294967296;
-    return seed / 4294967296;
-  };
-
-  // Micro-reliefs organiques de peau de Kraken
-  for (let i = 0; i < 420; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const r = 3 + rand() * 14;
-    const g = ctxB.createRadialGradient(x, y, 0.5, x, y, r);
-    const v = rand() > 0.45 ? 215 : 48;
-    g.addColorStop(0, `rgba(${v},${v},${v},0.42)`);
-    g.addColorStop(1, 'rgba(124,124,124,0)');
-    ctxB.fillStyle = g;
-    ctxB.beginPath();
-    ctxB.arc(x, y, r, 0, Math.PI * 2);
-    ctxB.fill();
+  for (let y = 0; y < size; y++) {
+    const v = (y / size) * Math.PI * 2;
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * Math.PI * 2;
+      const w =
+        Math.sin(v * 14 + Math.sin(u * 4) * 1.1) * 0.16 +
+        Math.sin(u * 9 + v * 6) * 0.12 +
+        Math.cos(v * 29 - u * 11) * 0.07 +
+        Math.sin(u * 23 + v * 19) * 0.04;
+      height[y * size + x] = 0.5 + w;
+    }
   }
 
-  const bumpMap = new THREE.CanvasTexture(cBump);
-  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(3, 6);
-  return { bumpMap };
+  const bumps = [];
+  for (let i = 0; i < 380; i++) {
+    bumps.push({
+      cx: rand() * size,
+      cy: rand() * size,
+      r: 4 + Math.pow(rand(), 1.8) * 16,
+      amp: (rand() > 0.3 ? 1 : -0.6) * (0.14 + rand() * 0.24),
+    });
+  }
+  for (const b of bumps) {
+    const rInt = Math.ceil(b.r);
+    const invR2 = 1 / (b.r * b.r);
+    for (let dy = -rInt; dy <= rInt; dy++) {
+      const yy = ((Math.floor(b.cy) + dy) % size + size) % size;
+      for (let dx = -rInt; dx <= rInt; dx++) {
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= b.r * b.r) continue;
+        const xx = ((Math.floor(b.cx) + dx) % size + size) % size;
+        const fall = Math.pow(1 - d2 * invR2, 2.0);
+        height[yy * size + xx] += b.amp * fall;
+      }
+    }
+  }
+
+  const cMap = document.createElement('canvas');
+  cMap.width = cMap.height = size;
+  const ctxM = cMap.getContext('2d');
+  ctxM.fillStyle = '#e8e4e6';
+  ctxM.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 190; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rx = 10 + rand() * 34;
+    const ry = 6 + rand() * 22;
+    const ang = rand() * Math.PI;
+    const dark = rand() > 0.42;
+    ctxM.save();
+    ctxM.translate(x, y);
+    ctxM.rotate(ang);
+    const g = ctxM.createRadialGradient(0, 0, 1, 0, 0, rx);
+    g.addColorStop(0, dark ? 'rgba(130, 95, 118, 0.24)' : 'rgba(255, 240, 232, 0.20)');
+    g.addColorStop(1, 'rgba(220, 215, 218, 0)');
+    ctxM.fillStyle = g;
+    ctxM.beginPath();
+    ctxM.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctxM.fill();
+    ctxM.restore();
+  }
+
+  for (let i = 0; i < 950; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 0.8 + rand() * 2.4;
+    ctxM.fillStyle = rand() > 0.35
+      ? `rgba(82, 42, 68, ${0.14 + rand() * 0.22})`
+      : `rgba(248, 224, 212, ${0.10 + rand() * 0.16})`;
+    ctxM.beginPath();
+    ctxM.arc(x, y, r, 0, Math.PI * 2);
+    ctxM.fill();
+  }
+
+  const cNorm = document.createElement('canvas');
+  cNorm.width = cNorm.height = size;
+  const ctxN = cNorm.getContext('2d');
+  const imgN = ctxN.createImageData(size, size);
+
+  const cRough = document.createElement('canvas');
+  cRough.width = cRough.height = size;
+  const ctxR = cRough.getContext('2d');
+  const imgR = ctxR.createImageData(size, size);
+
+  const strength = 2.8;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+
+      const hL = height[y * size + xm];
+      const hR = height[y * size + xp];
+      const hU = height[ym * size + x];
+      const hD = height[yp * size + x];
+      const hC = height[y * size + x];
+
+      let nx = (hL - hR) * strength;
+      let ny = (hU - hD) * strength;
+      let nz = 1.0;
+      const inv = 1.0 / Math.hypot(nx, ny, nz);
+      nx *= inv; ny *= inv; nz *= inv;
+
+      const p4 = (y * size + x) * 4;
+      imgN.data[p4]     = Math.round((nx * 0.5 + 0.5) * 255);
+      imgN.data[p4 + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      imgN.data[p4 + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      imgN.data[p4 + 3] = 255;
+
+      const roughVal = THREE.MathUtils.clamp(0.46 - (hC - 0.5) * 0.34, 0.18, 0.68);
+      const rByte = Math.round(roughVal * 255);
+      imgR.data[p4] = imgR.data[p4 + 1] = imgR.data[p4 + 2] = rByte;
+      imgR.data[p4 + 3] = 255;
+    }
+  }
+  ctxN.putImageData(imgN, 0, 0);
+  ctxR.putImageData(imgR, 0, 0);
+
+  const maxAniso = Math.min(8, 4);
+  const map = new THREE.CanvasTexture(cMap);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(2, 6);
+  map.encoding = THREE.sRGBEncoding;
+  map.anisotropy = maxAniso;
+
+  const normalMap = new THREE.CanvasTexture(cNorm);
+  normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.repeat.set(2, 6);
+  normalMap.anisotropy = maxAniso;
+
+  const roughnessMap = new THREE.CanvasTexture(cRough);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(2, 6);
+  roughnessMap.anisotropy = maxAniso;
+
+  return { map, normalMap, roughnessMap };
+}
+
+function createDetailedWaterNormalTexture() {
+  const size = 512;
+  const h = new Float32Array(size * size);
+
+  const waves = [
+    { fx:  2, fy:  3, a: 0.28, ph: 0.4 },
+    { fx: -4, fy:  2, a: 0.24, ph: 1.7 },
+    { fx:  5, fy: -4, a: 0.19, ph: 2.9 },
+    { fx: -6, fy: -5, a: 0.15, ph: 0.8 },
+    { fx:  9, fy:  4, a: 0.12, ph: 4.1 },
+    { fx: -8, fy:  9, a: 0.10, ph: 2.2 },
+    { fx: 13, fy: -7, a: 0.08, ph: 5.0 },
+    { fx: -14, fy: -11, a: 0.06, ph: 1.3 },
+    { fx: 19, fy: 15, a: 0.045, ph: 3.6 },
+    { fx: -23, fy: 17, a: 0.035, ph: 0.9 },
+  ];
+
+  for (let y = 0; y < size; y++) {
+    const v = (y / size) * Math.PI * 2;
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * Math.PI * 2;
+      let val = 0;
+      for (let w = 0; w < waves.length; w++) {
+        const wv = waves[w];
+        const s = Math.sin(u * wv.fx + v * wv.fy + wv.ph);
+        val += wv.a * (s + 0.22 * s * s);
+      }
+      h[y * size + x] = val;
+    }
+  }
+
+  let seed = 5511;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  for (let i = 0; i < 120; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const rad = 10 + rand() * 24;
+    const rInt = Math.ceil(rad);
+    const amp = (rand() > 0.5 ? 1 : -1) * (0.08 + rand() * 0.10);
+    for (let dy = -rInt; dy <= rInt; dy++) {
+      const yy = ((Math.floor(cy) + dy) % size + size) % size;
+      for (let dx = -rInt; dx <= rInt; dx++) {
+        const d = Math.hypot(dx, dy);
+        if (d >= rad) continue;
+        const xx = ((Math.floor(cx) + dx) % size + size) % size;
+        const fall = Math.cos((d / rad) * Math.PI * 0.5);
+        h[yy * size + xx] += amp * fall * fall * Math.cos((d / rad) * Math.PI * 3.0);
+      }
+    }
+  }
+
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const strength = 3.2;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      let nx = (h[y * size + xm] - h[y * size + xp]) * strength;
+      let ny = (h[ym * size + x] - h[yp * size + x]) * strength;
+      let nz = 1.0;
+      const inv = 1.0 / Math.hypot(nx, ny, nz);
+      nx *= inv; ny *= inv; nz *= inv;
+      const p4 = (y * size + x) * 4;
+      img.data[p4]     = Math.round((nx * 0.5 + 0.5) * 255);
+      img.data[p4 + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      img.data[p4 + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      img.data[p4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2.4, 2.4);
+  tex.anisotropy = Math.min(8, 4);
+  return tex;
+}
+
+function createLocalWaterPatchMaps() {
+  const size = 512;
+  const half = (size - 1) * 0.5;
+
+  const cCol = document.createElement('canvas');
+  cCol.width = cCol.height = size;
+  const ctxC = cCol.getContext('2d');
+
+  const cRough = document.createElement('canvas');
+  cRough.width = cRough.height = size;
+  const ctxR = cRough.getContext('2d');
+
+  const cAlpha = document.createElement('canvas');
+  cAlpha.width = cAlpha.height = size;
+  const ctxA = cAlpha.getContext('2d');
+
+  const imgC = ctxC.createImageData(size, size);
+  const imgR = ctxR.createImageData(size, size);
+  const imgA = ctxA.createImageData(size, size);
+
+  for (let py = 0; py < size; py++) {
+    const ny = (py - half) / half;
+    for (let px = 0; px < size; px++) {
+      const nx = (px - half) / half;
+      const r = Math.hypot(nx, ny);
+      const ang = Math.atan2(ny, nx);
+      const p4 = (py * size + px) * 4;
+
+      const edgeNoise =
+        0.075 * Math.sin(ang * 5.0 + 0.5) +
+        0.048 * Math.cos(ang * 9.0 - 1.2) +
+        0.026 * Math.sin(ang * 14.0 + 2.1);
+      const rEdge = r + edgeNoise;
+
+      if (rEdge >= 1.0) {
+        imgC.data[p4] = 24;
+        imgC.data[p4 + 1] = 52;
+        imgC.data[p4 + 2] = 66;
+        imgC.data[p4 + 3] = 255;
+        imgR.data[p4] = imgR.data[p4 + 1] = imgR.data[p4 + 2] = 40;
+        imgR.data[p4 + 3] = 255;
+        imgA.data[p4] = imgA.data[p4 + 1] = imgA.data[p4 + 2] = 0;
+        imgA.data[p4 + 3] = 255;
+        continue;
+      }
+
+      const contact = Math.max(0, r - 0.34);
+      const lace =
+        0.50 +
+        0.25 * Math.sin(ang * 7.0 + r * 14.0) +
+        0.18 * Math.cos(ang * 13.0 - r * 20.0) +
+        0.12 * Math.sin(nx * 18.0 + ny * 15.0) * Math.cos(nx * 13.0 - ny * 19.0);
+
+      const innerCollar = Math.exp(-Math.pow(contact / 0.24, 1.55));
+      const rippleWave = Math.pow(Math.max(0, Math.sin(contact * 21.0 - 0.35 + lace * 1.45)), 3.0);
+      const rippleDecay = Math.exp(-contact / 0.42);
+      const lacyPatch = Math.max(0, lace - 0.26) * 1.40;
+
+      const foamRaw = innerCollar * (0.76 + 0.42 * lacyPatch) + rippleWave * rippleDecay * 0.62 * lacyPatch;
+      const foam = THREE.MathUtils.smoothstep(THREE.MathUtils.clamp(foamRaw, 0, 1), 0.16, 0.86);
+
+      const caustic =
+        0.50 +
+        0.24 * Math.sin(nx * 9.0 + ny * 7.5 + Math.sin(ny * 6.0) * 1.1) +
+        0.16 * Math.cos(nx * 14.0 - ny * 12.0) +
+        0.10 * Math.sin(r * 24.0 + ang * 4.0);
+
+      const depthMix = THREE.MathUtils.clamp((1.0 - r * 0.65) * 0.55 + (caustic - 0.40) * 0.45, 0, 1);
+      const wR = 0.08 + 0.10 * depthMix;
+      const wG = 0.19 + 0.17 * depthMix;
+      const wB = 0.25 + 0.17 * depthMix;
+
+      const rCol = wR * (1 - foam) + 0.91 * foam;
+      const gCol = wG * (1 - foam) + 0.95 * foam;
+      const bCol = wB * (1 - foam) + 0.98 * foam;
+
+      const rough = THREE.MathUtils.clamp(0.08 + (1.0 - caustic) * 0.07 + foam * 0.72, 0.06, 0.88);
+      const edgeAlpha = 1.0 - THREE.MathUtils.smoothstep(rEdge, 0.52, 0.97);
+      const alpha = THREE.MathUtils.clamp(edgeAlpha * (0.90 + 0.10 * foam), 0, 1);
+
+      imgC.data[p4]     = Math.round(rCol * 255);
+      imgC.data[p4 + 1] = Math.round(gCol * 255);
+      imgC.data[p4 + 2] = Math.round(bCol * 255);
+      imgC.data[p4 + 3] = 255;
+
+      const rByte = Math.round(rough * 255);
+      imgR.data[p4] = imgR.data[p4 + 1] = imgR.data[p4 + 2] = rByte;
+      imgR.data[p4 + 3] = 255;
+
+      const aByte = Math.round(alpha * 255);
+      imgA.data[p4] = imgA.data[p4 + 1] = imgA.data[p4 + 2] = aByte;
+      imgA.data[p4 + 3] = 255;
+    }
+  }
+
+  ctxC.putImageData(imgC, 0, 0);
+  ctxR.putImageData(imgR, 0, 0);
+  ctxA.putImageData(imgA, 0, 0);
+
+  let seed = 9123;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  for (let i = 0; i < 240; i++) {
+    const a = rand() * Math.PI * 2;
+    const distNorm = 0.34 + Math.pow(rand(), 1.55) * 0.48;
+    const bx = half + Math.cos(a) * distNorm * half;
+    const by = half + Math.sin(a) * distNorm * half;
+    const br = 0.9 + rand() * 3.6 * (1.0 - (distNorm - 0.30) * 1.15);
+    if (br <= 0.45) continue;
+
+    const op = (0.30 + rand() * 0.55) * Math.max(0.12, 1.0 - (distNorm - 0.30) * 1.25);
+    ctxC.fillStyle = `rgba(244, 250, 255, ${op})`;
+    ctxC.beginPath();
+    ctxC.arc(bx, by, br, 0, Math.PI * 2);
+    ctxC.fill();
+
+    ctxR.fillStyle = `rgba(218, 218, 218, ${op})`;
+    ctxR.beginPath();
+    ctxR.arc(bx, by, br * 1.15, 0, Math.PI * 2);
+    ctxR.fill();
+  }
+
+  const maxAniso = Math.min(8, 4);
+  const map = new THREE.CanvasTexture(cCol);
+  map.encoding = THREE.sRGBEncoding;
+  map.anisotropy = maxAniso;
+
+  const roughnessMap = new THREE.CanvasTexture(cRough);
+  roughnessMap.anisotropy = maxAniso;
+
+  const alphaMap = new THREE.CanvasTexture(cAlpha);
+  alphaMap.anisotropy = maxAniso;
+
+  return { map, roughnessMap, alphaMap };
+}
+
+function createWaterRippleTexture() {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const half = size * 0.5;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x - half) / half;
+      const dy = (y - half) / half;
+      const r = Math.hypot(dx, dy);
+      const p4 = (y * size + x) * 4;
+
+      if (r >= 1.0) {
+        img.data[p4 + 3] = 0;
+        continue;
+      }
+
+      const ang = Math.atan2(dy, dx);
+      const perturb = 0.025 * Math.sin(ang * 6.0 + r * 8.0) + 0.015 * Math.cos(ang * 11.0 - r * 12.0);
+      const rMod = Math.max(0, r + perturb);
+
+      const ring1 = Math.pow(Math.max(0, Math.sin(rMod * Math.PI * 7.5 - 0.5)), 4.0);
+      const ring2 = Math.pow(Math.max(0, Math.sin(rMod * Math.PI * 13.0 + ang * 2.0)), 5.0) * 0.42;
+      const outerFade = Math.pow(Math.max(0, 1.0 - r), 1.8);
+      const centerHole = THREE.MathUtils.smoothstep(r, 0.14, 0.28);
+
+      const intensity = Math.min(1.0, (ring1 * 0.72 + ring2) * outerFade * centerHole);
+
+      img.data[p4]     = 228;
+      img.data[p4 + 1] = 242;
+      img.data[p4 + 2] = 250;
+      img.data[p4 + 3] = Math.round(intensity * 190);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
+  return tex;
+}
+
+function createWaterDropletTexture(softMist = false) {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  const half = size * 0.5;
+
+  if (softMist) {
+    const g = ctx.createRadialGradient(half, half, 2, half, half, half);
+    g.addColorStop(0.00, 'rgba(235, 248, 255, 0.55)');
+    g.addColorStop(0.45, 'rgba(195, 228, 245, 0.22)');
+    g.addColorStop(1.00, 'rgba(170, 210, 235, 0.00)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  } else {
+    const g = ctx.createRadialGradient(half, half, 1, half, half, half * 0.85);
+    g.addColorStop(0.00, 'rgba(255, 255, 255, 0.96)');
+    g.addColorStop(0.40, 'rgba(205, 236, 250, 0.82)');
+    g.addColorStop(0.74, 'rgba(120, 182, 210, 0.36)');
+    g.addColorStop(1.00, 'rgba(95, 165, 200, 0.00)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(half, half, half * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
+  return tex;
 }
 
 const krakenSkinTex = createKrakenSkinTextures();
 const krakenMat = new THREE.MeshPhysicalMaterial({
-  vertexColors: true, roughness: 0.32, metalness: 0.05,
-  clearcoat: 0.6, clearcoatRoughness: 0.2,
-  bumpMap: krakenSkinTex.bumpMap, bumpScale: 0.032,
+  vertexColors: true,
+  map: krakenSkinTex.map,
+  normalMap: krakenSkinTex.normalMap,
+  normalScale: new THREE.Vector2(1.18, 1.18),
+  roughnessMap: krakenSkinTex.roughnessMap,
+  roughness: 0.8,
+  metalness: 0.04,
+  clearcoat: 0.9,
+  clearcoatRoughness: 0.11,
 });
+
 const TENTACLE_SPECS = [
   {
     name: 'Tentacule_01_Proue_Tribord',
-    phase: 0.0, amp: 0.34, rBase: 0.44, rTip: 0.025,
+    phase: 0.0,
+    amp: 0.34,
+    speedMul: 1.00,
+    rBase: 0.44,
+    rTip: 0.022,
     pts: [
-      [ 2.55, -0.75,  1.65], [ 2.30,  0.45,  1.45], [ 1.95,  1.85,  1.15],
+      [ 2.55, -0.78,  1.65], [ 2.30,  0.45,  1.45], [ 1.95,  1.85,  1.15],
       [ 1.35,  3.10,  0.75], [ 0.55,  3.55,  0.55], [ 0.05,  3.15,  0.85], [ 0.40,  2.70,  1.05],
     ],
   },
   {
     name: 'Tentacule_02_Babord_Coque',
-    phase: 1.1, amp: 0.28, rBase: 0.40, rTip: 0.025,
+    phase: 1.1,
+    amp: 0.28,
+    speedMul: 1.12,
+    rBase: 0.40,
+    rTip: 0.022,
     pts: [
-      [-2.30, -0.75,  0.30], [-1.85,  0.30,  0.25], [-1.20,  1.30,  0.15],
+      [-2.30, -0.78,  0.30], [-1.85,  0.30,  0.25], [-1.20,  1.30,  0.15],
       [-0.70,  2.15,  0.10], [-0.25,  2.65,  0.25], [ 0.15,  2.35,  0.42], [-0.05,  1.95,  0.50],
     ],
   },
   {
     name: 'Tentacule_03_Poupe_Tribord',
-    phase: 2.3, amp: 0.36, rBase: 0.46, rTip: 0.028,
+    phase: 2.3,
+    amp: 0.36,
+    speedMul: 0.92,
+    rBase: 0.46,
+    rTip: 0.024,
     pts: [
-      [ 2.35, -0.75, -2.05], [ 2.20,  0.60, -1.85], [ 1.85,  2.10, -1.55],
+      [ 2.35, -0.78, -2.05], [ 2.20,  0.60, -1.85], [ 1.85,  2.10, -1.55],
       [ 1.25,  3.45, -1.20], [ 0.45,  4.00, -0.95], [-0.25,  3.65, -0.80], [-0.10,  3.10, -1.05],
     ],
   },
   {
     name: 'Tentacule_04_Proue_Babord',
-    phase: 3.5, amp: 0.30, rBase: 0.34, rTip: 0.022,
+    phase: 3.5,
+    amp: 0.30,
+    speedMul: 1.08,
+    rBase: 0.34,
+    rTip: 0.020,
     pts: [
-      [-2.45, -0.75,  2.55], [-2.05,  0.25,  2.40], [-1.40,  1.15,  2.35],
+      [-2.45, -0.78,  2.55], [-2.05,  0.25,  2.40], [-1.40,  1.15,  2.35],
       [-0.65,  1.85,  2.45], [-0.15,  2.10,  2.20], [-0.35,  1.65,  1.95],
     ],
   },
   {
     name: 'Tentacule_05_Poupe_Babord',
-    phase: 4.6, amp: 0.32, rBase: 0.38, rTip: 0.024,
+    phase: 4.6,
+    amp: 0.32,
+    speedMul: 0.96,
+    rBase: 0.38,
+    rTip: 0.021,
     pts: [
-      [-2.75, -0.75, -1.95], [-2.35,  0.30, -1.80], [-1.85,  1.45, -1.65],
+      [-2.75, -0.78, -1.95], [-2.35,  0.30, -1.80], [-1.85,  1.45, -1.65],
       [-1.25,  2.35, -1.50], [-0.65,  2.65, -1.25], [-0.45,  2.20, -1.00],
     ],
   },
   {
     name: 'Tentacule_06_Tribord_Large',
-    phase: 5.4, amp: 0.30, rBase: 0.35, rTip: 0.022,
+    phase: 5.4,
+    amp: 0.30,
+    speedMul: 1.04,
+    rBase: 0.35,
+    rTip: 0.020,
     pts: [
-      [ 3.25, -0.75, -0.25], [ 2.95,  0.35, -0.20], [ 2.55,  1.45, -0.15],
+      [ 3.25, -0.78, -0.25], [ 2.95,  0.35, -0.20], [ 2.55,  1.45, -0.15],
       [ 1.95,  2.25, -0.10], [ 1.35,  2.40, -0.30], [ 1.40,  1.85, -0.55],
     ],
   },
@@ -108,8 +551,8 @@ const TENTACLE_SPECS = [
 const tentacleAnimItems = [];
 
 /**
- * Calcule des repères de transport parallèle le long d'une spline 3D
- * pour éviter toute torsion indésirable du maillage.
+ * Calcule des repères de transport parallèle le long d'une courbe 3D
+ * afin d'éviter toute torsion brusque du maillage.
  */
 function computeParallelFrames(points) {
   const n = points.length;
@@ -154,58 +597,96 @@ function computeParallelFrames(points) {
 }
 
 /**
- * Ajoute une ventouse sculptée (avec creux central) directement dans le maillage du tentacule.
+ * Soude visuellement les normales sur la couture UV (j = 0 et j = nSeg) du corps du tentacule.
  */
-function appendSucker(posArr, colArr, uvArr, idxArr, center, radius, inDir, colRGB) {
-  const nLat = 6;
-  const nLon = 10;
+function smoothSeamNormals(geo, nRings, nSeg) {
+  const normAttr = geo.attributes.normal;
+  const arr = normAttr.array;
+  const stride = nSeg + 1;
+  for (let i = 0; i < nRings; i++) {
+    const i0 = (i * stride) * 3;
+    const i1 = (i * stride + nSeg) * 3;
+    let nx = arr[i0] + arr[i1];
+    let ny = arr[i0 + 1] + arr[i1 + 1];
+    let nz = arr[i0 + 2] + arr[i1 + 2];
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    arr[i0] = arr[i1] = nx;
+    arr[i0 + 1] = arr[i1 + 1] = ny;
+    arr[i0 + 2] = arr[i1 + 2] = nz;
+  }
+  normAttr.needsUpdate = true;
+}
+
+/**
+ * Ajoute une ventouse anatomique sculptée (pédoncule ancré, lèvre musculaire crénelée
+ * et cavité interne sombre) directement dans le maillage du tentacule.
+ */
+function appendRealisticSucker(posArr, colArr, uvArr, idxArr, center, radius, outDir) {
+  const nLon = 12;
   const baseIdx = posArr.length / 3;
 
-  const up = inDir.clone().normalize();
+  const up = outDir.clone().normalize();
   const ref = Math.abs(up.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
   const tangent = new THREE.Vector3().crossVectors(up, ref).normalize();
   const bitangent = new THREE.Vector3().crossVectors(up, tangent).normalize();
 
+  // Profil de révolution : [rayon relatif, hauteur relative, teinte sRGB]
+  const profile = [
+    { r: 0.60, h: -0.18, col: [0.50, 0.25, 0.42] }, // base ancrée dans la chair
+    { r: 0.64, h:  0.18, col: [0.62, 0.36, 0.50] }, // pédoncule musculaire
+    { r: 0.98, h:  0.50, col: [0.80, 0.62, 0.69] }, // renflement extérieur
+    { r: 1.03, h:  0.76, col: [0.90, 0.78, 0.80] }, // bord externe de la lèvre
+    { r: 0.82, h:  0.84, col: [0.93, 0.83, 0.82] }, // crête pâle de la lèvre
+    { r: 0.56, h:  0.64, col: [0.58, 0.34, 0.44] }, // descente dans la cavité
+    { r: 0.28, h:  0.32, col: [0.30, 0.14, 0.24] }, // paroi interne sombre
+    { r: 0.04, h:  0.22, col: [0.20, 0.09, 0.17] }, // fond de la ventouse
+  ];
+
   const p = new THREE.Vector3();
-  for (let i = 0; i <= nLat; i++) {
-    const vFrac = i / nLat;
-    const lat = -Math.PI * 0.5 + Math.PI * vFrac;
-    const sinL = Math.sin(lat);
-    const cosL = Math.cos(lat);
-    const cupHeight = sinL > 0.55 ? (sinL - (sinL - 0.55) * 0.65) : sinL;
+  const nProf = profile.length;
+
+  for (let i = 0; i < nProf; i++) {
+    const pr = profile[i];
+    const vFrac = i / (nProf - 1);
+    const cR = srgbToLinear(pr.col[0]);
+    const cG = srgbToLinear(pr.col[1]);
+    const cB = srgbToLinear(pr.col[2]);
 
     for (let j = 0; j < nLon; j++) {
       const uFrac = j / nLon;
       const lon = 2 * Math.PI * uFrac;
-      const cosLon = Math.cos(lon);
-      const sinLon = Math.sin(lon);
+      // Légère crénelure organique sur la lèvre musculaire
+      const crenel = (i === 3 || i === 4) ? (1.0 + 0.045 * Math.sin(lon * 6.0)) : 1.0;
+      const rad = pr.r * radius * crenel;
+      const h = pr.h * radius * 0.88;
 
       p.copy(center)
-        .addScaledVector(tangent, cosL * cosLon * radius)
-        .addScaledVector(bitangent, cosL * sinLon * radius)
-        .addScaledVector(up, cupHeight * radius * 0.72);
+        .addScaledVector(tangent, Math.cos(lon) * rad)
+        .addScaledVector(bitangent, Math.sin(lon) * rad)
+        .addScaledVector(up, h);
 
       posArr.push(p.x, p.y, p.z);
-      const shade = sinL > 0.55 ? 0.88 : 1.0;
-      colArr.push(colRGB[0] * shade, colRGB[1] * shade, colRGB[2] * shade);
-      uvArr.push(uFrac, vFrac);
+      colArr.push(cR, cG, cB);
+      uvArr.push(uFrac * 0.4, vFrac * 0.4);
     }
   }
 
-  for (let i = 0; i < nLat; i++) {
+  for (let i = 0; i < nProf - 1; i++) {
     for (let j = 0; j < nLon; j++) {
       const jn = (j + 1) % nLon;
       const a = baseIdx + i * nLon + j;
       const b = baseIdx + i * nLon + jn;
       const c = baseIdx + (i + 1) * nLon + jn;
       const d = baseIdx + (i + 1) * nLon + j;
-      idxArr.push(a, d, c, a, c, b);
+      idxArr.push(a, b, c, a, c, d);
     }
   }
 }
 
 /**
- * Construit les 6 tentacules fermés aux extrémités avec leurs ventouses et leurs vecteurs d'animation.
+ * Construit les 6 tentacules réalistes (section anatomique asymétrique, ventouses en quinconce,
+ * dégradé céphalopode linéaire et tables d'ondulation multi-fréquence).
  */
 function buildKrakenTentacles() {
   while (krakenGroup.children.length > 0) {
@@ -214,14 +695,16 @@ function buildKrakenTentacles() {
   }
   tentacleAnimItems.length = 0;
 
-  const cDorsalBase = [0.22, 0.08, 0.30];
-  const cDorsalTip  = [0.48, 0.16, 0.64];
-  const cVentral    = [0.64, 0.36, 0.56];
-  const cSucker     = [0.85, 0.67, 0.78];
+  const cDorsalBase = [0.19, 0.08, 0.25];
+  const cDorsalMid  = [0.34, 0.13, 0.37];
+  const cDorsalTip  = [0.48, 0.20, 0.44];
+  const cFlank      = [0.46, 0.23, 0.39];
+  const cVentral    = [0.76, 0.56, 0.62];
   const centerRef   = new THREE.Vector3(0, 1.35, 0.1);
 
-  const nSeg = 18;
-  const nRings = 60;
+  const nSeg = 24;
+  const nRings = 76;
+  const ringStride = nSeg + 1;
 
   for (const spec of TENTACLE_SPECS) {
     const ctrlVecs = spec.pts.map(p => new THREE.Vector3(p[0], p[1], p[2]));
@@ -231,7 +714,8 @@ function buildKrakenTentacles() {
 
     const radii = curvePts.map((_, i) => {
       const u = i / (nRings - 1);
-      return spec.rBase * Math.pow(1 - u, 1.24) + spec.rTip;
+      // Effilement organique naturel (base charnue + pointe souple effilée)
+      return spec.rBase * Math.pow(1 - u, 1.28) + spec.rTip * (1 - 0.35 * u);
     });
 
     const posArr = [];
@@ -240,83 +724,114 @@ function buildKrakenTentacles() {
     const idxArr = [];
 
     const offVec = new THREE.Vector3();
-    const toCenter = new THREE.Vector3();
+    const inDir = new THREE.Vector3();
     const pt = new THREE.Vector3();
 
+    // Corps principal avec section anatomique (dos nervuré, flancs musclés, ventre aplati)
     for (let i = 0; i < nRings; i++) {
       const u = i / (nRings - 1);
       const r = radii[i];
       const pRing = curvePts[i];
+      const tVec = tangents[i];
       const nVec = normals[i];
       const bVec = binormals[i];
 
-      for (let j = 0; j < nSeg; j++) {
+      inDir.subVectors(centerRef, pRing);
+      inDir.addScaledVector(tVec, -inDir.dot(tVec));
+      if (inDir.lengthSq() < 1e-6) inDir.copy(nVec);
+      else inDir.normalize();
+
+      for (let j = 0; j <= nSeg; j++) {
         const vFrac = j / nSeg;
         const th = 2 * Math.PI * vFrac;
-        const ridge = 1.0 + 0.045 * Math.sin(5 * th);
         offVec
           .copy(nVec).multiplyScalar(Math.cos(th))
           .addScaledVector(bVec, Math.sin(th));
 
-        pt.copy(pRing).addScaledVector(offVec, r * ridge);
-        posArr.push(pt.x, pt.y, pt.z);
-        uvArr.push(vFrac, u);
+        // Alignement anatomique par rapport à la face ventrale (tournée vers le centre)
+        const ventDot = offVec.dot(inDir); // +1 = face ventrale, -1 = crête dorsale
+        const dorsalFactor = Math.max(0, -ventDot);
+        const ventralFactor = Math.max(0, ventDot);
+        const flankFactor = 1.0 - Math.abs(ventDot);
 
-        toCenter.subVectors(centerRef, pt).normalize();
-        const inner = THREE.MathUtils.clamp(offVec.dot(toCenter) * 0.62 + 0.30, 0, 1);
-        const dr = cDorsalBase[0] * (1 - u) + cDorsalTip[0] * u;
-        const dg = cDorsalBase[1] * (1 - u) + cDorsalTip[1] * u;
-        const db = cDorsalBase[2] * (1 - u) + cDorsalTip[2] * u;
-        colArr.push(
-          dr * (1 - inner * 0.65) + cVentral[0] * (inner * 0.65),
-          dg * (1 - inner * 0.65) + cVentral[1] * (inner * 0.65),
-          db * (1 - inner * 0.65) + cVentral[2] * (inner * 0.65)
-        );
+        const shapeMod =
+          1.0
+          + 0.085 * Math.pow(dorsalFactor, 1.8)      // crête musculaire dorsale
+          + 0.055 * flankFactor                      // flancs charnus
+          - 0.075 * Math.pow(ventralFactor, 2.2)     // méplat ventral + sillon des ventouses
+          + 0.024 * Math.sin(u * 38.0 + spec.phase) * dorsalFactor // plis transversaux
+          + 0.018 * Math.sin(6.0 * th + u * 8.0);    // nervures longitudinales
+
+        pt.copy(pRing).addScaledVector(offVec, r * shapeMod);
+        posArr.push(pt.x, pt.y, pt.z);
+        uvArr.push(vFrac, u * 1.1);
+
+        // Palette réaliste de céphalopode (dos sombre moucheté -> flancs -> ventre chair pâle)
+        const dR = u < 0.5
+          ? THREE.MathUtils.lerp(cDorsalBase[0], cDorsalMid[0], u * 2)
+          : THREE.MathUtils.lerp(cDorsalMid[0], cDorsalTip[0], (u - 0.5) * 2);
+        const dG = u < 0.5
+          ? THREE.MathUtils.lerp(cDorsalBase[1], cDorsalMid[1], u * 2)
+          : THREE.MathUtils.lerp(cDorsalMid[1], cDorsalTip[1], (u - 0.5) * 2);
+        const dB = u < 0.5
+          ? THREE.MathUtils.lerp(cDorsalBase[2], cDorsalMid[2], u * 2)
+          : THREE.MathUtils.lerp(cDorsalMid[2], cDorsalTip[2], (u - 0.5) * 2);
+
+        const mottle = 0.92 + 0.08 * Math.sin(u * 27.0 + th * 3.0 + spec.phase);
+        const flankMix = flankFactor * 0.38;
+        const ventMix = THREE.MathUtils.smoothstep(ventDot, -0.05, 0.72);
+
+        const fR = THREE.MathUtils.lerp(dR, cFlank[0], flankMix);
+        const fG = THREE.MathUtils.lerp(dG, cFlank[1], flankMix);
+        const fB = THREE.MathUtils.lerp(dB, cFlank[2], flankMix);
+
+        const colR = THREE.MathUtils.lerp(fR, cVentral[0], ventMix) * mottle;
+        const colG = THREE.MathUtils.lerp(fG, cVentral[1], ventMix) * mottle;
+        const colB = THREE.MathUtils.lerp(fB, cVentral[2], ventMix) * mottle;
+
+        colArr.push(srgbToLinear(colR), srgbToLinear(colG), srgbToLinear(colB));
       }
     }
 
+    // Faces latérales
     for (let i = 0; i < nRings - 1; i++) {
       for (let j = 0; j < nSeg; j++) {
-        const jn = (j + 1) % nSeg;
-        const a = i * nSeg + j;
-        const b = i * nSeg + jn;
-        const c = (i + 1) * nSeg + jn;
-        const d = (i + 1) * nSeg + j;
+        const a = i * ringStride + j;
+        const b = a + 1;
+        const c = (i + 1) * ringStride + (j + 1);
+        const d = (i + 1) * ringStride + j;
         idxArr.push(a, b, c, a, c, d);
       }
     }
 
-    // Fermeture de la base
+    // Fermeture propre de la base
     const startCapIdx = posArr.length / 3;
     posArr.push(curvePts[0].x, curvePts[0].y, curvePts[0].z);
-    colArr.push(cDorsalBase[0], cDorsalBase[1], cDorsalBase[2]);
+    colArr.push(srgbToLinear(cDorsalBase[0]), srgbToLinear(cDorsalBase[1]), srgbToLinear(cDorsalBase[2]));
     uvArr.push(0.5, 0.0);
     for (let j = 0; j < nSeg; j++) {
-      const jn = (j + 1) % nSeg;
-      idxArr.push(startCapIdx, jn, j);
+      idxArr.push(startCapIdx, j + 1, j);
     }
 
-    // Fermeture de la pointe
+    // Fermeture propre de la pointe
     const endCapIdx = posArr.length / 3;
     const lastPt = curvePts[nRings - 1];
     posArr.push(lastPt.x, lastPt.y, lastPt.z);
-    colArr.push(cDorsalTip[0], cDorsalTip[1], cDorsalTip[2]);
+    colArr.push(srgbToLinear(cDorsalTip[0]), srgbToLinear(cDorsalTip[1]), srgbToLinear(cDorsalTip[2]));
     uvArr.push(0.5, 1.0);
-    const lastBase = (nRings - 1) * nSeg;
+    const lastBase = (nRings - 1) * ringStride;
     for (let j = 0; j < nSeg; j++) {
-      const jn = (j + 1) % nSeg;
-      idxArr.push(endCapIdx, lastBase + j, lastBase + jn);
+      idxArr.push(endCapIdx, lastBase + j, lastBase + j + 1);
     }
 
-    // Double rangée de ventouses orientées vers l'intérieur
-    const inDir = new THREE.Vector3();
+    // Double rangée de ventouses sculptées en quinconce (alternance naturelle gauche/droite)
     const sideDir = new THREE.Vector3();
     const sDir = new THREE.Vector3();
     const sPos = new THREE.Vector3();
 
-    for (let i = 6; i < nRings - 4; i += 2) {
+    for (let i = 7; i < nRings - 5; i += 2) {
       const r = radii[i];
-      if (r < 0.044) continue;
+      if (r < 0.036) continue;
       const pRing = curvePts[i];
       const tVec = tangents[i];
 
@@ -326,12 +841,16 @@ function buildKrakenTentacles() {
       else inDir.normalize();
 
       sideDir.crossVectors(tVec, inDir).normalize();
-      const sr = Math.max(0.022, r * 0.27);
+      const sr = Math.max(0.018, r * 0.29);
 
+      // Quinconce : un côté est décalé d'un anneau vers la pointe
       for (const sgn of [-1, 1]) {
-        sDir.copy(inDir).multiplyScalar(0.90).addScaledVector(sideDir, 0.42 * sgn).normalize();
-        sPos.copy(pRing).addScaledVector(sDir, r * 0.94);
-        appendSucker(posArr, colArr, uvArr, idxArr, sPos, sr, sDir, cSucker);
+        const idxUse = sgn > 0 ? Math.min(nRings - 5, i + 1) : i;
+        const pUse = curvePts[idxUse];
+        const rUse = radii[idxUse];
+        sDir.copy(inDir).multiplyScalar(0.88).addScaledVector(sideDir, 0.46 * sgn).normalize();
+        sPos.copy(pUse).addScaledVector(sDir, rUse * 0.87);
+        appendRealisticSucker(posArr, colArr, uvArr, idxArr, sPos, sr * (rUse / r), sDir);
       }
     }
 
@@ -343,26 +862,43 @@ function buildKrakenTentacles() {
     geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvArr), 2));
     geo.setIndex(idxArr);
     geo.computeVertexNormals();
+    smoothSeamNormals(geo, nRings, nSeg);
 
-    // Précalcul des déplacements harmoniques sin/cos (base fixe, pointe fluide)
-    const deltaSin = new Float32Array(basePos.length);
-    const deltaCos = new Float32Array(basePos.length);
+    // Précalcul d'ondulation organique à 2 fréquences (base ancrée dans l'eau, pointe très fluide)
     const nV = basePos.length / 3;
+    const d1Sin = new Float32Array(basePos.length);
+    const d1Cos = new Float32Array(basePos.length);
+    const d2Sin = new Float32Array(basePos.length);
+    const d2Cos = new Float32Array(basePos.length);
 
     for (let i = 0; i < nV; i++) {
       const k = i * 3;
       const by = basePos[k + 1];
-      const flex = Math.pow(Math.max(0, by + 0.72) * 0.22, 1.18);
-      const sx = by * 1.15 - spec.phase;
-      const sz = by * 0.95 - spec.phase * 1.3;
+      // Souplesse strictement nulle sous l'eau pour rester parfaitement ancré au pied d'eau
+      const hAboveWater = Math.max(0, by + 0.64);
+      const flex1 = Math.pow(hAboveWater * 0.23, 1.24);
+      const flex2 = Math.pow(hAboveWater * 0.24, 1.75);
+
+      const sx1 = by * 1.12 - spec.phase;
+      const sz1 = by * 0.92 - spec.phase * 1.3;
+      const sx2 = by * 2.05 - spec.phase * 1.7;
       const a = spec.amp;
 
-      deltaSin[k]     =  a * flex * Math.cos(sx);
-      deltaCos[k]     = -a * flex * Math.sin(sx);
-      deltaSin[k + 1] =  a * flex * 0.20 * Math.sin(sx);
-      deltaCos[k + 1] =  a * flex * 0.20 * Math.cos(sx);
-      deltaSin[k + 2] = -a * flex * 0.85 * Math.sin(sz);
-      deltaCos[k + 2] = -a * flex * 0.85 * Math.cos(sz);
+      d1Sin[k]     =  a * flex1 * Math.cos(sx1);
+      d1Cos[k]     = -a * flex1 * Math.sin(sx1);
+      d1Sin[k + 1] =  a * flex1 * 0.18 * Math.sin(sx1);
+      d1Cos[k + 1] =  a * flex1 * 0.18 * Math.cos(sx1);
+      d1Sin[k + 2] = -a * flex1 * 0.85 * Math.sin(sz1);
+      d1Cos[k + 2] = -a * flex1 * 0.85 * Math.cos(sz1);
+
+      // Harmonique secondaire plus fine vers les extrémités
+      const a2 = a * 0.26;
+      d2Sin[k]     =  a2 * flex2 * Math.sin(sx2);
+      d2Cos[k]     =  a2 * flex2 * Math.cos(sx2);
+      d2Sin[k + 1] =  a2 * flex2 * 0.25 * Math.cos(sx2);
+      d2Cos[k + 1] = -a2 * flex2 * 0.25 * Math.sin(sx2);
+      d2Sin[k + 2] =  a2 * flex2 * 0.78 * Math.cos(sx2 + 0.8);
+      d2Cos[k + 2] = -a2 * flex2 * 0.78 * Math.sin(sx2 + 0.8);
     }
 
     const mesh = new THREE.Mesh(geo, krakenMat);
@@ -371,28 +907,557 @@ function buildKrakenTentacles() {
     mesh.receiveShadow = true;
     krakenGroup.add(mesh);
 
-    tentacleAnimItems.push({ geo, basePos, deltaSin, deltaCos });
+    tentacleAnimItems.push({
+      geo,
+      nRings,
+      nSeg,
+      speedMul: spec.speedMul,
+      basePos,
+      d1Sin,
+      d1Cos,
+      d2Sin,
+      d2Cos,
+    });
   }
 }
 
 /**
- * Met à jour l'ondulation fluide des 6 tentacules à l'instant donné.
+ * Met à jour l'ondulation organique multi-fréquence des 6 tentacules.
  */
 function updateKrakenAnimation(timeSec) {
-  const omega = (2 * Math.PI) / 4.0;
-  const wSin = Math.sin(timeSec * omega) * state.krakenIntensity;
-  const wCos = Math.cos(timeSec * omega) * state.krakenIntensity;
+  const omega1 = (2 * Math.PI) / 4.2;
+  const omega2 = (2 * Math.PI) / 2.3;
+  const amp = state.krakenIntensity;
 
   for (const item of tentacleAnimItems) {
     const posAttr = item.geo.attributes.position;
     const arr = posAttr.array;
-    const { basePos, deltaSin, deltaCos } = item;
+    const t = timeSec * item.speedMul;
+    const s1 = Math.sin(t * omega1) * amp;
+    const c1 = Math.cos(t * omega1) * amp;
+    const s2 = Math.sin(t * omega2) * amp;
+    const c2 = Math.cos(t * omega2) * amp;
 
+    const { basePos, d1Sin, d1Cos, d2Sin, d2Cos } = item;
     for (let i = 0; i < arr.length; i++) {
-      arr[i] = basePos[i] + deltaSin[i] * wSin + deltaCos[i] * wCos;
+      arr[i] = basePos[i] + d1Sin[i] * s1 + d1Cos[i] * c1 + d2Sin[i] * s2 + d2Cos[i] * c2;
     }
     posAttr.needsUpdate = true;
     item.geo.computeVertexNormals();
+    smoothSeamNormals(item.geo, item.nRings, item.nSeg);
+  }
+}
+
+const WATER_LEVEL = -0.66;
+let waterPatchMat = null;
+const waterPatchItems = [];
+const waterCollarItems = [];
+const waterRippleItems = [];
+let waterDropSystem = null;
+let waterMistSystem = null;
+let waterNormalTex = null;
+let waterCollarNormalTex = null;
+
+/**
+ * Construit un bourrelet d'écume / ménisque d'eau bas et texturisé qui épouse
+ * la surface plane directement autour du pied d'un tentacule.
+ */
+function createLowFoamCollarMesh(bx, bz, r0, phase, mat) {
+  const nAng = 44;
+  const nH = 7;
+  const stride = nAng + 1;
+  const posArr = [];
+  const colArr = [];
+  const uvArr = [];
+  const vParamArr = [];
+  const angArr = [];
+  const idxArr = [];
+
+  const cWater = [0.16, 0.36, 0.45];
+  const cMid   = [0.58, 0.78, 0.86];
+  const cFoam  = [0.94, 0.97, 1.00];
+
+  for (let ih = 0; ih <= nH; ih++) {
+    const v = ih / nH;
+    for (let ia = 0; ia <= nAng; ia++) {
+      const u = ia / nAng;
+      const th = u * Math.PI * 2;
+
+      const organic =
+        0.74 +
+        0.15 * Math.sin(3 * th + phase) +
+        0.11 * Math.sin(7 * th - phase * 1.4) +
+        0.07 * Math.cos(11 * th + phase * 2.1);
+
+      const rad = r0 * (0.93 + v * (0.96 * organic));
+      const arch = Math.sin(Math.pow(1.0 - v, 0.85) * Math.PI * 0.88);
+      const maxH = (0.075 + r0 * 0.16) * organic;
+      const y = WATER_LEVEL - 0.012 + arch * maxH;
+
+      posArr.push(bx + Math.cos(th) * rad, y, bz + Math.sin(th) * rad);
+      uvArr.push(u * 3.0, v * 1.5);
+      vParamArr.push(v);
+      angArr.push(th);
+
+      const foamAmt = Math.pow(Math.max(0, arch), 0.75) * (0.65 + 0.35 * organic);
+      const tMid = THREE.MathUtils.clamp(foamAmt * 1.15, 0, 1);
+      const tTop = THREE.MathUtils.smoothstep(foamAmt, 0.35, 0.95);
+      const r1 = cWater[0] * (1 - tMid) + cMid[0] * tMid;
+      const g1 = cWater[1] * (1 - tMid) + cMid[1] * tMid;
+      const b1 = cWater[2] * (1 - tMid) + cMid[2] * tMid;
+      const rf = r1 * (1 - tTop) + cFoam[0] * tTop;
+      const gf = g1 * (1 - tTop) + cFoam[1] * tTop;
+      const bf = b1 * (1 - tTop) + cFoam[2] * tTop;
+      colArr.push(srgbToLinear(rf), srgbToLinear(gf), srgbToLinear(bf));
+    }
+  }
+
+  for (let ih = 0; ih < nH; ih++) {
+    for (let ia = 0; ia < nAng; ia++) {
+      const a = ih * stride + ia;
+      const b = a + 1;
+      const c = a + stride + 1;
+      const d = a + stride;
+      idxArr.push(a, b, c, a, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  const basePos = new Float32Array(posArr);
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(posArr), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colArr), 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvArr), 2));
+  geo.setIndex(idxArr);
+  geo.computeVertexNormals();
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'Bourrelet_Ecume_' + Math.round(phase * 10);
+  mesh.receiveShadow = true;
+  mesh.renderOrder = 2;
+  waterGroup.add(mesh);
+
+  waterCollarItems.push({
+    mesh,
+    geo,
+    basePos,
+    vParam: new Float32Array(vParamArr),
+    angles: new Float32Array(angArr),
+    bx,
+    bz,
+    phase,
+  });
+}
+
+/**
+ * Construit 6 zones d'eau planes et texturisées distinctes (une par tentacule),
+ * sans aucune nappe d'eau entre eux, avec ondes concentriques et fines éclaboussures locales.
+ */
+function buildTentacleBaseWater() {
+  waterNormalTex = createDetailedWaterNormalTexture();
+  waterCollarNormalTex = waterNormalTex.clone();
+  waterCollarNormalTex.needsUpdate = true;
+  waterCollarNormalTex.repeat.set(3, 2);
+
+  const patchMaps = createLocalWaterPatchMaps();
+  const rippleTex = createWaterRippleTexture();
+  const dropTex = createWaterDropletTexture(false);
+  const mistTex = createWaterDropletTexture(true);
+
+  waterPatchMat = new THREE.MeshPhysicalMaterial({
+    map: patchMaps.map,
+    roughnessMap: patchMaps.roughnessMap,
+    alphaMap: patchMaps.alphaMap,
+    normalMap: waterNormalTex,
+    normalScale: new THREE.Vector2(0.90, 0.90),
+    roughness: 1.0,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 1.55,
+    transparent: true,
+    opacity: 0.96,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const collarMat = new THREE.MeshPhysicalMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.78,
+    roughness: 0.32,
+    metalness: 0.02,
+    clearcoat: 0.90,
+    clearcoatRoughness: 0.12,
+    normalMap: waterCollarNormalTex,
+    normalScale: new THREE.Vector2(0.60, 0.60),
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    envMapIntensity: 1.30,
+  });
+
+  const gridN = 26;
+  const stride = gridN + 1;
+  const nVerts = stride * stride;
+
+  TENTACLE_SPECS.forEach((spec, sIdx) => {
+    const bx = spec.pts[0][0];
+    const bz = spec.pts[0][2];
+    const r0 = spec.rBase;
+    const patchRadius = r0 * 2.45;
+    const patchSize = patchRadius * 2.0;
+
+    // 1. Nappe plane locale subdivisée autour de ce tentacule
+    const posArr = new Float32Array(nVerts * 3);
+    const uvArr = new Float32Array(nVerts * 2);
+    const lxArr = new Float32Array(nVerts);
+    const lzArr = new Float32Array(nVerts);
+    const distArr = new Float32Array(nVerts);
+    const rNormArr = new Float32Array(nVerts);
+    const idxArr = [];
+
+    for (let iz = 0; iz <= gridN; iz++) {
+      const vz = iz / gridN;
+      const lz = (vz - 0.5) * patchSize;
+      for (let ix = 0; ix <= gridN; ix++) {
+        const ux = ix / gridN;
+        const lx = (ux - 0.5) * patchSize;
+        const idx = iz * stride + ix;
+
+        posArr[idx * 3]     = lx;
+        posArr[idx * 3 + 1] = 0.0;
+        posArr[idx * 3 + 2] = lz;
+
+        uvArr[idx * 2]     = ux;
+        uvArr[idx * 2 + 1] = 1.0 - vz;
+
+        const d = Math.hypot(lx, lz);
+        lxArr[idx] = lx;
+        lzArr[idx] = lz;
+        distArr[idx] = d;
+        rNormArr[idx] = d / patchRadius;
+      }
+    }
+
+    for (let iz = 0; iz < gridN; iz++) {
+      for (let ix = 0; ix < gridN; ix++) {
+        const a = iz * stride + ix;
+        const b = a + 1;
+        const c = a + stride + 1;
+        const d = a + stride;
+        idxArr.push(a, d, c, a, c, b);
+      }
+    }
+
+    const pGeo = new THREE.BufferGeometry();
+    pGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+    pGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+    pGeo.setIndex(idxArr);
+    pGeo.computeVertexNormals();
+
+    const pMesh = new THREE.Mesh(pGeo, waterPatchMat);
+    pMesh.name = 'Eau_Pied_0' + (sIdx + 1);
+    pMesh.position.set(bx, WATER_LEVEL + sIdx * 0.001, bz);
+    pMesh.rotation.y = spec.phase * 1.45;
+    pMesh.receiveShadow = true;
+    pMesh.renderOrder = 1;
+    waterGroup.add(pMesh);
+
+    waterPatchItems.push({
+      mesh: pMesh,
+      geo: pGeo,
+      lx: lxArr,
+      lz: lzArr,
+      dist: distArr,
+      rNorm: rNormArr,
+      phase: spec.phase,
+      r0,
+    });
+
+    // 2. Bourrelet bas et plat d'écume collé au pied du tentacule
+    createLowFoamCollarMesh(bx, bz, r0, spec.phase, collarMat);
+
+    // 3. 2 anneaux d'ondes concentriques contenus dans la zone locale du pied
+    for (let k = 0; k < 2; k++) {
+      const rGeo = new THREE.PlaneGeometry(r0 * 3.8, r0 * 3.8);
+      const rMat = new THREE.MeshBasicMaterial({
+        map: rippleTex,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const rMesh = new THREE.Mesh(rGeo, rMat);
+      rMesh.rotation.x = -Math.PI * 0.5;
+      rMesh.position.set(bx, WATER_LEVEL + 0.012 + 0.004 * k, bz);
+      rMesh.renderOrder = 2;
+      waterGroup.add(rMesh);
+      waterRippleItems.push({
+        mesh: rMesh,
+        mat: rMat,
+        offset: (k * 0.5) + spec.phase * 0.13,
+        speed: 0.30 + (spec.speedMul - 1.0) * 0.12,
+        rotSpeed: (k % 2 === 0 ? 1 : -1) * 0.12,
+      });
+    }
+  });
+
+  // 4. Fines gouttelettes rasantes contenues autour de chaque pied
+  const nDropsPerTent = 58;
+  const totalDrops = TENTACLE_SPECS.length * nDropsPerTent;
+  const dropPos = new Float32Array(totalDrops * 3);
+  const dropCol = new Float32Array(totalDrops * 3);
+  const dropMeta = new Array(totalDrops);
+
+  function resetDrop(idx, randomProgress = false) {
+    const tIdx = Math.floor(idx / nDropsPerTent);
+    const spec = TENTACLE_SPECS[tIdx];
+    const bx = spec.pts[0][0];
+    const bz = spec.pts[0][2];
+    const r0 = spec.rBase;
+
+    const ang = Math.random() * Math.PI * 2;
+    const spawnR = r0 * (0.94 + Math.random() * 0.48);
+    const vr = 0.28 + Math.random() * 0.58;
+    const vy = 0.65 + Math.random() * 0.90;
+    const swirl = (Math.random() - 0.5) * 0.26;
+
+    const x0 = bx + Math.cos(ang) * spawnR;
+    const z0 = bz + Math.sin(ang) * spawnR;
+    const vx = Math.cos(ang) * vr - Math.sin(ang) * swirl;
+    const vz = Math.sin(ang) * vr + Math.cos(ang) * swirl;
+    const maxLife = 0.30 + Math.random() * 0.36;
+    const life = randomProgress ? Math.random() * maxLife : 0.0;
+
+    const g = -6.4;
+    const x = x0 + vx * life;
+    const y = Math.max(WATER_LEVEL, WATER_LEVEL + 0.02 + vy * life + 0.5 * g * life * life);
+    const z = z0 + vz * life;
+
+    dropMeta[idx] = { x, y, z, vx, vy: vy + g * life, vz, life, maxLife };
+    dropPos[idx * 3] = x;
+    dropPos[idx * 3 + 1] = y;
+    dropPos[idx * 3 + 2] = z;
+
+    const bright = 0.82 + Math.random() * 0.18;
+    dropCol[idx * 3]     = srgbToLinear(bright * 0.90);
+    dropCol[idx * 3 + 1] = srgbToLinear(bright * 0.96);
+    dropCol[idx * 3 + 2] = srgbToLinear(bright);
+  }
+
+  for (let i = 0; i < totalDrops; i++) resetDrop(i, true);
+
+  const dropGeo = new THREE.BufferGeometry();
+  dropGeo.setAttribute('position', new THREE.BufferAttribute(dropPos, 3));
+  dropGeo.setAttribute('color', new THREE.BufferAttribute(dropCol, 3));
+
+  const dropMat = new THREE.PointsMaterial({
+    size: 0.088,
+    map: dropTex,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.80,
+    depthWrite: false,
+    sizeAttenuation: true,
+  });
+  const dropPoints = new THREE.Points(dropGeo, dropMat);
+  dropPoints.name = 'Eclaboussures_Pieds';
+  dropPoints.renderOrder = 4;
+  waterGroup.add(dropPoints);
+  waterDropSystem = { geo: dropGeo, mat: dropMat, meta: dropMeta, resetDrop };
+
+  // 5. Légers embruns rasants limités au pied de chaque tentacule
+  const nMistPerTent = 22;
+  const totalMist = TENTACLE_SPECS.length * nMistPerTent;
+  const mistPos = new Float32Array(totalMist * 3);
+  const mistMeta = new Array(totalMist);
+
+  function resetMist(idx, randomProgress = false) {
+    const tIdx = Math.floor(idx / nMistPerTent);
+    const spec = TENTACLE_SPECS[tIdx];
+    const bx = spec.pts[0][0];
+    const bz = spec.pts[0][2];
+    const r0 = spec.rBase;
+
+    const ang = Math.random() * Math.PI * 2;
+    const spawnR = r0 * (0.90 + Math.random() * 0.55);
+    const vr = 0.14 + Math.random() * 0.26;
+    const vy = 0.10 + Math.random() * 0.22;
+    const maxLife = 0.75 + Math.random() * 0.85;
+    const life = randomProgress ? Math.random() * maxLife : 0.0;
+
+    const x = bx + Math.cos(ang) * (spawnR + vr * life);
+    const y = WATER_LEVEL + 0.03 + vy * life;
+    const z = bz + Math.sin(ang) * (spawnR + vr * life);
+
+    mistMeta[idx] = { x, y, z, vx: Math.cos(ang) * vr, vy, vz: Math.sin(ang) * vr, life, maxLife };
+    mistPos[idx * 3] = x;
+    mistPos[idx * 3 + 1] = y;
+    mistPos[idx * 3 + 2] = z;
+  }
+
+  for (let i = 0; i < totalMist; i++) resetMist(i, true);
+
+  const mistGeo = new THREE.BufferGeometry();
+  mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
+
+  const mistMat = new THREE.PointsMaterial({
+    size: 0.34,
+    map: mistTex,
+    color: 0xdff3fc,
+    transparent: true,
+    opacity: 0.16,
+    depthWrite: false,
+    sizeAttenuation: true,
+  });
+  const mistPoints = new THREE.Points(mistGeo, mistMat);
+  mistPoints.name = 'Embruns_Pieds';
+  mistPoints.renderOrder = 3;
+  waterGroup.add(mistPoints);
+  waterMistSystem = { geo: mistGeo, mat: mistMat, meta: mistMeta, resetMist };
+}
+
+/**
+ * Anime les 6 zones d'eau planes locales autour des tentacules : clapot subtil,
+ * glissement de la normal map, ondes concentriques, collerettes et gouttelettes.
+ */
+function updateWaterEffects(dt, timeSec) {
+  const intensity = state.waterIntensity;
+  waterGroup.visible = intensity > 0.01;
+  if (!waterGroup.visible) return;
+
+  const stepDt = state.playing ? dt * state.animSpeed : 0;
+
+  if (waterNormalTex && stepDt > 0) {
+    waterNormalTex.offset.x += stepDt * 0.048;
+    waterNormalTex.offset.y += stepDt * 0.034;
+  }
+  if (waterCollarNormalTex && stepDt > 0) {
+    waterCollarNormalTex.offset.y -= stepDt * 0.24;
+    waterCollarNormalTex.offset.x += stepDt * 0.07;
+  }
+
+  if (waterPatchMat) {
+    const nScale = 0.50 + 0.55 * intensity;
+    waterPatchMat.normalScale.set(nScale, nScale);
+  }
+
+  const waveAmp = 0.022 * intensity;
+  for (const patch of waterPatchItems) {
+    const { geo, lx, lz, dist, rNorm, phase, r0 } = patch;
+    const posAttr = geo.attributes.position;
+    const arr = posAttr.array;
+    const nV = lx.length;
+
+    for (let i = 0; i < nV; i++) {
+      const edgeFade = 1.0 - THREE.MathUtils.smoothstep(rNorm[i], 0.52, 0.96);
+      const contact = Math.max(0, dist[i] - r0 * 0.78);
+      const swell = Math.exp(-Math.pow(contact / (r0 * 1.15), 1.55));
+      const chop =
+        Math.sin(lx[i] * 3.1 + timeSec * 1.75 + phase) * 0.42 +
+        Math.cos(lz[i] * 3.4 - timeSec * 1.45) * 0.34;
+      const radialRipple =
+        Math.sin(dist[i] * 8.2 - timeSec * 3.3 + phase) * swell * 0.85;
+      const meniscus = swell * 0.028 * Math.min(1.1, intensity);
+
+      arr[i * 3 + 1] = ((chop + radialRipple) * waveAmp + meniscus) * edgeFade;
+    }
+    posAttr.needsUpdate = true;
+    geo.computeVertexNormals();
+  }
+
+  for (const c of waterCollarItems) {
+    const posAttr = c.geo.attributes.position;
+    const arr = posAttr.array;
+    const bp = c.basePos;
+    const vp = c.vParam;
+    const ang = c.angles;
+    const nV = vp.length;
+    const hScale = 0.55 + 0.45 * intensity;
+
+    for (let i = 0; i < nV; i++) {
+      const k = i * 3;
+      const v = vp[i];
+      const th = ang[i];
+      const pulse =
+        Math.sin(timeSec * 3.1 + th * 3.0 + c.phase) * 0.055 +
+        Math.cos(timeSec * 4.8 - th * 5.0 + c.phase * 1.3) * 0.035;
+      const radialPulse = 1.0 + pulse * (0.4 + 0.6 * v);
+
+      const dx = bp[k] - c.bx;
+      const dz = bp[k + 2] - c.bz;
+      const dy = bp[k + 1] - (WATER_LEVEL - 0.012);
+
+      arr[k]     = c.bx + dx * radialPulse;
+      arr[k + 1] = (WATER_LEVEL - 0.012) + dy * hScale * (1.0 + pulse * 1.2);
+      arr[k + 2] = c.bz + dz * radialPulse;
+    }
+    posAttr.needsUpdate = true;
+    c.geo.computeVertexNormals();
+  }
+
+  for (const r of waterRippleItems) {
+    const prog = (timeSec * r.speed + r.offset) % 1.0;
+    const scale = (0.58 + prog * 0.68) * (0.85 + 0.15 * intensity);
+    r.mesh.scale.set(scale, scale, 1);
+    r.mesh.rotation.z = timeSec * r.rotSpeed + r.offset * 6.0;
+    const fade = Math.sin(prog * Math.PI) * (1.0 - prog * 0.40);
+    r.mat.opacity = Math.min(0.72, fade * 0.45 * intensity);
+  }
+
+  if (waterDropSystem) {
+    const { geo, mat, meta, resetDrop } = waterDropSystem;
+    const arr = geo.attributes.position.array;
+    const g = -6.4;
+    mat.opacity = Math.min(0.90, 0.78 * intensity);
+    mat.size = 0.070 + 0.020 * intensity;
+
+    if (stepDt > 0) {
+      for (let i = 0; i < meta.length; i++) {
+        const d = meta[i];
+        d.life += stepDt;
+        d.vy += g * stepDt;
+        d.x += d.vx * stepDt * (0.8 + 0.2 * intensity);
+        d.y += d.vy * stepDt * (0.75 + 0.25 * intensity);
+        d.z += d.vz * stepDt * (0.8 + 0.2 * intensity);
+
+        if (d.life >= d.maxLife || d.y < WATER_LEVEL - 0.02) {
+          resetDrop(i, false);
+        } else {
+          arr[i * 3] = d.x;
+          arr[i * 3 + 1] = d.y;
+          arr[i * 3 + 2] = d.z;
+        }
+      }
+      geo.attributes.position.needsUpdate = true;
+    }
+  }
+
+  if (waterMistSystem) {
+    const { geo, mat, meta, resetMist } = waterMistSystem;
+    const arr = geo.attributes.position.array;
+    mat.opacity = Math.min(0.28, 0.16 * intensity);
+
+    if (stepDt > 0) {
+      const drag = Math.exp(-1.4 * stepDt);
+      for (let i = 0; i < meta.length; i++) {
+        const m = meta[i];
+        m.life += stepDt;
+        m.vx *= drag;
+        m.vz *= drag;
+        m.x += m.vx * stepDt;
+        m.y += m.vy * stepDt * (0.75 + 0.25 * intensity);
+        m.z += m.vz * stepDt;
+
+        if (m.life >= m.maxLife) {
+          resetMist(i, false);
+        } else {
+          arr[i * 3] = m.x;
+          arr[i * 3 + 1] = m.y;
+          arr[i * 3 + 2] = m.z;
+        }
+      }
+      geo.attributes.position.needsUpdate = true;
+    }
   }
 }
 
@@ -402,21 +1467,25 @@ function updateKrakenAnimation(timeSec) {
       this.leader = !krakenGroup.children.length;
       if (this.leader) {
         buildKrakenTentacles();
-        this.el.setObject3D('mesh', krakenGroup);
+        buildTentacleBaseWater();
+        updateKrakenAnimation(0);
+        this.el.setObject3D('mesh', rootGroup);
       } else {
-        this.el.setObject3D('mesh', krakenGroup.clone());
+        this.el.setObject3D('mesh', rootGroup.clone());
       }
       this.t = 0;
     },
     tick: function (time, dt) {
       if (!this.leader) return;
+      const d = Math.min(dt / 1000, 0.05);
       state.krakenIntensity = this.data.amplitude;
-      this.t += (dt / 1000) * this.data.speed;
+      state.animSpeed = this.data.speed;
+      this.t += d * this.data.speed;
       updateKrakenAnimation(this.t);
+      updateWaterEffects(d, this.t);
     }
   });
 })();
-
     </script>
 </head>
 
@@ -440,7 +1509,7 @@ function updateKrakenAnimation(timeSec) {
             // Crée les 64 marqueurs barcode 3x3 (0 à 63) + Hiro ; le Kraken apparait sur celui qui est détecté.
             const dbg = document.getElementById('dbg');
             const S = parseFloat(new URLSearchParams(location.search).get('s')) || 0.42; // taille : ?s=5 pour changer
-            dbg.textContent = 'v6 - taille ' + S + ' - Cherche un marqueur...';
+            dbg.textContent = 'v8 (kraken + eau) - taille ' + S + ' - Cherche un marqueur...';
             window.addEventListener('error', e => { dbg.textContent = 'ERREUR JS : ' + e.message; dbg.style.background = 'rgba(160,0,0,.85)'; });
             window.addEventListener('DOMContentLoaded', () => {
                 const scene = document.querySelector('a-scene');
@@ -448,7 +1517,7 @@ function updateKrakenAnimation(timeSec) {
                     const m = document.createElement('a-marker');
                     for (const k in attrs) m.setAttribute(k, attrs[k]);
                     const k = document.createElement('a-entity');
-                    k.setAttribute('position', '0 ' + (0.75 * S) + ' 0');
+                    k.setAttribute('position', '0 ' + (0.7 * S) + ' 0');
                     k.setAttribute('scale', S + ' ' + S + ' ' + S);
                     m.appendChild(k);
                     let built = false;

@@ -446,8 +446,8 @@ function updateKrakenAnimation(timeSec) {
                     const m = document.createElement('a-marker');
                     for (const k in attrs) m.setAttribute(k, attrs[k]);
                     const k = document.createElement('a-entity');
-                    k.setAttribute('position', '0 0.15 0');
-                    k.setAttribute('scale', '.2 .2 .2');
+                    k.setAttribute('position', '0 0.75 0');
+                    k.setAttribute('scale', '1 1 1');
                     m.appendChild(k);
                     let built = false;
                     m.addEventListener('markerFound', () => {
